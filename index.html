@@ -48,6 +48,8 @@ input[type=date],input[type=time]{-webkit-appearance:none;appearance:none;min-he
 .seg button.on{background:var(--card);color:var(--pri);box-shadow:var(--shadow)}
 .passwrap{position:relative}.passwrap input{padding-right:52px}.passwrap button{position:absolute;right:4px;top:4px;width:42px;height:40px}
 .err{color:var(--pri);font-size:13.5px;margin-top:10px;min-height:1em}
+.remember{display:flex;align-items:center;gap:9px;margin:12px 2px 0;font-size:13.5px;cursor:pointer}.remember input{padding:0;width:20px;height:20px;flex:none;accent-color:var(--pri)}
+.destrow{display:flex;gap:8px;margin-top:8px}
 /* khung chính */
 header{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 14px 8px}
 .head{display:flex;align-items:center;gap:10px}
@@ -155,6 +157,7 @@ header{padding-top:calc(10px + env(safe-area-inset-top))}
     <label class="label" for="pw">Mật khẩu</label>
     <div class="passwrap"><input id="pw" name="password" type="password" autocomplete="current-password" placeholder="Ít nhất 6 ký tự"><button type="button" data-act="eye" aria-label="Hiện mật khẩu">👁️</button></div>
     <div id="regOnly" class="hide"><label class="label" for="pw2">Nhập lại mật khẩu</label><input id="pw2" type="password" autocomplete="new-password"></div>
+    <label class="remember"><input type="checkbox" id="remember" checked> Ghi nhớ đăng nhập cho lần sau</label>
     <div id="claimWrap" class="hide"><label class="label" for="claim">Mã bí mật (mã nhận dữ liệu cũ hoặc mã mời)</label><input id="claim" autocapitalize="none"></div>
     <div class="err" id="authErr" role="alert"></div>
     <button class="btn pri block" id="authBtn" type="submit">Vào sổ tay 🚀</button>
@@ -198,7 +201,7 @@ header{padding-top:calc(10px + env(safe-area-inset-top))}
   <div id="placeResults" class="mini"></div>
   <label class="label">Tên quán *</label><input id="name">
   <label class="label">Địa chỉ</label><input id="address" placeholder="Số nhà, đường, thành phố">
-  <div class="two"><div><label class="label">Địa danh</label><input id="destination" placeholder="vd: Đà Lạt"></div><div><label class="label">Nhóm</label><select id="category"></select></div></div>
+  <div class="two"><div><label class="label">Địa danh</label><input id="destination" list="destList" placeholder="vd: Đà Lạt" autocomplete="off"><datalist id="destList"></datalist></div><div><label class="label">Nhóm</label><select id="category"></select></div></div>
   <label class="label">Phân loại nhỏ</label><select id="subcategory"></select>
   <label class="label">Link Google Maps</label><input id="mapsUrl" inputmode="url" placeholder="https://...">
   <label class="label">Giờ mở cửa</label><input id="openingHours" placeholder="vd: 06:00-15:00">
@@ -232,6 +235,13 @@ let editId='',imageData='',results=[],bill=null,busyCount=0,loadedAt=0,toastTime
 
 const $=id=>document.getElementById(id);
 const store={get(k){try{return localStorage.getItem(k)||''}catch(e){return ''}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}},del(k){try{localStorage.removeItem(k)}catch(e){}}};
+/* Ghi nhớ đăng nhập: lưu lâu dài. Không ghi nhớ: chỉ giữ đến khi đóng trình duyệt. Không bao giờ tự lưu mật khẩu. */
+const temp={get(k){try{return sessionStorage.getItem(k)||''}catch(e){return ''}},set(k,v){try{sessionStorage.setItem(k,v)}catch(e){}},del(k){try{sessionStorage.removeItem(k)}catch(e){}}};
+const readToken=()=>temp.get('snqn_token')||store.get('snqn_token');
+function saveToken(t){const keep=store.get('snqn_remember')!=='0';(keep?store:temp).set('snqn_token',t);(keep?temp:store).del('snqn_token')}
+const dropToken=()=>{store.del('snqn_token');temp.del('snqn_token')};
+/* Nhờ trình duyệt (Chrome, Edge...) cất mật khẩu vào trình quản lý mật khẩu của máy */
+async function offerSavePassword(id,password){try{if(window.PasswordCredential)await navigator.credentials.store(new PasswordCredential({id,password,name:id}))}catch(e){}}
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=v=>Math.round(Number(v)||0).toLocaleString('vi-VN')+' ₫';
 const digits=v=>Number(String(v||'').replace(/\D/g,''))||0;
@@ -245,18 +255,47 @@ const uniq=a=>[...new Set(a.filter(Boolean))];
 
 function toast(s){const t=$('toast');t.textContent=s;t.classList.remove('hide');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.add('hide'),2800)}
 function setBusy(n){busyCount+=n;$('busy').classList.toggle('hide',busyCount<=0)}
-async function run(fn,...args){
-  if(IN_GAS)return new Promise((ok,no)=>google.script.run.withSuccessHandler(ok).withFailureHandler(no)[fn](...args));
-  let out;
-  try{const res=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({fn,args}),redirect:'follow'});out=await res.json()}
-  catch(e){throw new Error('Không kết nối được máy chủ. Kiểm tra mạng rồi thử lại.')}
-  if(!out.ok)throw new Error(out.error);
-  return out.data;
+/* Gọi máy chủ: có giới hạn thời gian, tự thử lại, và gắn mã yêu cầu để không lưu trùng */
+const READS=['getData','login','searchGooglePlaces'];
+const CREATES=['savePlace','saveExpense','saveSchedule','createGroup','uploadImage'];
+const unsure={};
+const newRid=()=>Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12);
+const sleep=ms=>new Promise(ok=>setTimeout(ok,ms));
+const netError=msg=>Object.assign(new Error(msg),{net:true});
+const isTransient=e=>e.net||/BUSY:|lock timeout|Service Spreadsheets|Service error|server error occurred|Internal error/i.test(String(e.message||e));
+function send(req,ms){
+  if(IN_GAS)return new Promise((ok,no)=>{
+    const t=setTimeout(()=>no(netError('timeout')),ms);
+    google.script.run.withSuccessHandler(d=>{clearTimeout(t);ok(d)})
+      .withFailureHandler(e=>{clearTimeout(t);if(/NetworkError|HTTP 0|Connection failure/i.test(String(e&&e.message)))e.net=true;no(e)}).rpc(req);
+  });
+  const ctl=window.AbortController?new AbortController():null,t=setTimeout(()=>ctl&&ctl.abort(),ms);
+  return fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(req),redirect:'follow',signal:ctl?ctl.signal:undefined})
+    .then(res=>res.json()).catch(()=>{throw netError('network')})
+    .then(out=>{if(!out.ok)throw new Error(out.error);return out.data})
+    .finally(()=>clearTimeout(t));
 }
+async function call(fn,args,quiet){
+  const key=CREATES.includes(fn)?fn+JSON.stringify(args):'';
+  const rid=(key&&unsure[key])||newRid();
+  /* Lệnh ghi chỉ tự thử lại khi máy chủ đã là bản V7 (biết chống trùng) */
+  const tries=READS.includes(fn)||(D.v>=7&&fn!=='register')?3:1;
+  for(let i=1;;i++){
+    try{const d=await send({fn,args,rid},fn==='uploadImage'?70000:40000);delete unsure[key];return d}
+    catch(e){
+      if(!isTransient(e)){delete unsure[key];throw e}
+      if(i<tries){if(!quiet)toast('📶 Mạng hơi chậm, đang thử lại ('+(i+1)+'/'+tries+')…');await sleep(i*1500);continue}
+      if(key)unsure[key]=rid;
+      if(!e.net)throw new Error(String(e.message).replace(/^.*BUSY:\s*/,''));
+      throw netError(navigator.onLine===false?'Máy đang mất mạng. Nội dung đang nhập vẫn còn, có mạng rồi bấm lại nhé.':'Chưa kết nối được máy chủ. Nội dung đang nhập vẫn còn, bấm lại nhé.');
+    }
+  }
+}
+const run=(fn,...args)=>call(fn,args,false);
 async function api(fn,...args){setBusy(1);try{return await run(fn,token,space,...args)}finally{setBusy(-1)}}
 const cleanErr=e=>String((e&&e.message)||e).replace(/^(Error|Exception):\s*/,'');
 function apply(d){
-  if(d.token){token=d.token;store.set('snqn_token',token);delete d.token}
+  if(d.token){token=d.token;saveToken(token);delete d.token}
   D=d;space=d.space;userId=d.me;store.set('snqn_space',space);store.set('snqn_cache',JSON.stringify(d));loadedAt=Date.now();render();
 }
 async function mutate(fn,...args){changeSeq++;const d=await api(fn,...args);changeSeq++;apply(d)}
@@ -265,14 +304,14 @@ async function groupCall(fn,...args){setBusy(1);changeSeq++;try{const d=await ru
 /* Đồng bộ ngầm: không che màn hình, bỏ kết quả cũ nếu vừa có thay đổi mới */
 async function refresh(){
   const seq=changeSeq,sp=space,tk=token;$('syncing').classList.remove('hide');
-  try{const d=await run('getData',tk,sp);if(seq===changeSeq&&sp===space&&tk===token)apply(d)}
-  catch(e){if(tk===token&&sp===space)fail(e)}
+  try{const d=await call('getData',[tk,sp],true);if(seq===changeSeq&&sp===space&&tk===token)apply(d)}
+  catch(e){if(!e.net&&tk===token&&sp===space)fail(e)}
   finally{$('syncing').classList.add('hide')}
 }
 function ask(text,sub){return new Promise(res=>{$('confirmText').textContent=text;$('confirmSub').textContent=sub||'';$('confirm').classList.remove('hide');const end=v=>{$('confirm').classList.add('hide');res(v)};$('confirmYes').onclick=()=>end(true);$('confirmNo').onclick=()=>end(false)})}
 
 /* ---------- đăng nhập ---------- */
-function showAuth(msg){token='';store.del('snqn_token');store.del('snqn_cache');closeSheet();$('placeModal').classList.add('hide');$('app').classList.add('hide');$('auth').classList.remove('hide');$('uid').value=store.get('snqn_uid');$('authErr').textContent=msg||''}
+function showAuth(msg){token='';dropToken();$('remember').checked=store.get('snqn_remember')!=='0';store.del('snqn_cache');closeSheet();$('placeModal').classList.add('hide');$('app').classList.add('hide');$('auth').classList.remove('hide');$('uid').value=store.get('snqn_uid');$('authErr').textContent=msg||''}
 function setAuthMode(m){authMode=m;document.querySelectorAll('[data-act=authMode]').forEach(b=>b.classList.toggle('on',b.dataset.val===m));$('regOnly').classList.toggle('hide',m!=='register');$('claimWrap').classList.add('hide');$('claim').value='';$('authBtn').textContent=m==='register'?'Tạo tài khoản ✨':'Vào sổ tay 🚀';$('pw').autocomplete=m==='register'?'new-password':'current-password';$('authErr').textContent=''}
 async function submitAuth(){
   const id=$('uid').value.trim(),pw=$('pw').value;
@@ -281,7 +320,9 @@ async function submitAuth(){
   $('authErr').textContent='';setBusy(1);space='';
   try{
     const r=authMode==='register'?await run('register',id,pw,$('claim').value.trim()):await run('login',id,pw);
-    token=r.token;userId=r.userId;store.set('snqn_token',token);store.set('snqn_uid',userId);
+    const keep=$('remember').checked;store.set('snqn_remember',keep?'1':'0');
+    token=r.token;userId=r.userId;saveToken(token);store.set('snqn_uid',userId);
+    if(keep)offerSavePassword(userId,pw);
     $('pw').value='';$('pw2').value='';await enter();
   }catch(e){let m=cleanErr(e);if(m.includes('CLAIM:')){$('claimWrap').classList.remove('hide');m=m.split('CLAIM:')[1].trim()}$('authErr').textContent=m}
   finally{setBusy(-1)}
@@ -340,7 +381,7 @@ function renderHome(){
   const nHidden=D.places.length-mine.length;
   $('hiddenBox').innerHTML=nHidden?`<p style="text-align:center;margin-top:14px"><button class="btn" data-act="hiddenList">🙈 Quán đã ẩn (${nHidden})</button></p>`:'';
   $('stats').innerHTML=`<div class="stat s1"><b>${mine.length}</b>quán đã lưu</div><div class="stat s2"><b>${planned}</b>sẽ đi 🛵</div><div class="stat s3"><b>${mine.filter(p=>p.visited).length}</b>đã đi ✅</div>`;
-  $('dests').innerHTML=chip('dest','','🌏 Tất cả',!U.dest)+dests.map(d=>chip('dest',d,'📍 '+d,U.dest===d)).join('');
+  $('dests').innerHTML=chip('dest','','🌏 Tất cả',!U.dest)+dests.map(d=>chip('dest',d,'📍 '+d,U.dest===d)).join('')+(D.isAdmin&&D.places.some(p=>p.destination)?chip('destEdit','','✏️ Sửa địa danh'):'');
   $('cats').innerHTML=chip('cat','','🧭 Mọi loại',!U.cat)+CATS.map(c=>chip('cat',c,ICON[c]+' '+c,U.cat===c)).join('');
   renderList();
 }
@@ -375,6 +416,13 @@ function openReviews(){
 function openHidden(){
   const list=D.places.filter(p=>isHidden(p.id));
   openSheet('🙈 Quán đã ẩn',`<p class="mini">Chỉ ẩn với riêng bạn, người khác vẫn thấy.</p>`+(list.map(p=>`<div class="card foot"><div class="grow"><div class="name">${esc(p.name)}</div><div class="mini">${esc(p.destination||'')}</div></div><button class="btn mint" data-act="unhide" data-id="${esc(p.id)}">👀 Hiện lại</button></div>`).join('')||'<div class="empty"><i>👀</i>Không có quán nào bị ẩn.</div>'));
+}
+const isDirtyDest=d=>/\d{5,6}|vi[eệ]t ?nam/i.test(String(d||'').normalize('NFC'));
+function openDests(){
+  const list=uniq(D.places.map(p=>p.destination)).sort((a,b)=>a.localeCompare(b,'vi'));
+  openSheet('✏️ Sửa địa danh',`<p class="mini">Sửa tên rồi bấm Lưu: mọi quán và bill đang dùng tên cũ sẽ đổi theo. Đặt trùng một tên đã có để gộp lại.</p>`
+    +(list.some(isDirtyDest)?'<button class="btn mint block" data-act="fixDests">🧹 Tự bỏ mã bưu điện ở địa danh cũ</button>':'')
+    +list.map(d=>`<div class="card"><div class="mini">📍 ${esc(d)} · ${D.places.filter(p=>p.destination===d).length} quán</div><div class="destrow"><input value="${esc(d)}" maxlength="60" aria-label="Tên mới"><button class="btn pri" data-act="renameDest" data-val="${esc(d)}">Lưu</button></div></div>`).join(''));
 }
 function openBooks(){
   const row=(id,label,on,badge)=>`<button class="btn block ${on?'pri':''}" style="margin-top:8px" data-act="switchBook" data-val="${esc(id)}">${on?'✓ ':''}${esc(label)}${badge?` · 🔔 ${badge}`:''}</button>`;
@@ -577,6 +625,7 @@ function openPlace(id){
   $('visited').value=p.myVisited?'true':'false';
   $('personalRating').value=String(Math.round(Number(p.personalRating)||0));
   $('category').value=CATS.includes(p.category)?p.category:'Ăn uống';fillSub(p.subcategory||'',!!editId&&!p.subcategory);
+  autoDest='';$('destList').innerHTML=uniq(D.places.map(x=>x.destination)).map(d=>`<option value="${esc(d)}">`).join('');
   $('file').value='';$('placeSearch').value='';$('placeResults').innerHTML='';results=[];imageData=p.imageUrl||'';showPreview();
   closeSheet();$('placeModal').classList.remove('hide');$('placeModal').firstElementChild.scrollTop=0;
 }
@@ -587,15 +636,56 @@ async function savePlace(){
   if(!p.name)return toast('Nhập tên quán nhé');
   if(p.googleRating&&!(Number(p.googleRating)>=0&&Number(p.googleRating)<=5))return toast('Rating Google từ 0 đến 5 (vd: 4.5)');
   if(!p.destination)p.destination=cityOf(p.address);
+  else if(isDirtyDest(p.destination))p.destination=cityOf(p.address)||cityOf(p.destination);
   if(/^data:image/.test(imageData)){imageData=await api('uploadImage',imageData);showPreview()}
   p.imageUrl=imageData;
   await mutate('savePlace',p);$('placeModal').classList.add('hide');toast(!p.id&&!D.isAdmin?'Đã gửi, chờ duyệt ⏳':'Đã lưu quán 💕');
 }
-function cityOf(a){
-  const cities=['Nha Trang','Phan Thiết','Quy Nhơn','Đà Lạt','Đà Nẵng','Hội An','Huế','Hà Nội','Hồ Chí Minh','Vũng Tàu','Cần Thơ','Biên Hòa','Ninh Bình','Sa Pa','Phú Quốc'];
-  const s=String(a||'').toLowerCase(),c=cities.find(x=>s.includes(x.toLowerCase()));if(c)return c;
-  const parts=String(a||'').split(',').map(x=>x.trim()).filter(Boolean);return parts.length>1?parts[parts.length-1]:'';
+var PROVINCES_ = ['Hà Nội','Hồ Chí Minh','Hải Phòng','Đà Nẵng','Cần Thơ','Huế','Thừa Thiên Huế','An Giang','Bà Rịa - Vũng Tàu','Bạc Liêu','Bắc Giang','Bắc Kạn','Bắc Ninh','Bến Tre','Bình Dương','Bình Định','Bình Phước','Bình Thuận','Cà Mau','Cao Bằng','Đắk Lắk','Đắk Nông','Điện Biên','Đồng Nai','Đồng Tháp','Gia Lai','Hà Giang','Hà Nam','Hà Tĩnh','Hải Dương','Hậu Giang','Hòa Bình','Hưng Yên','Khánh Hòa','Kiên Giang','Kon Tum','Lai Châu','Lâm Đồng','Lạng Sơn','Lào Cai','Long An','Nam Định','Nghệ An','Ninh Bình','Ninh Thuận','Phú Thọ','Phú Yên','Quảng Bình','Quảng Nam','Quảng Ngãi','Quảng Ninh','Quảng Trị','Sóc Trăng','Sơn La','Tây Ninh','Thái Bình','Thái Nguyên','Thanh Hóa','Tiền Giang','Trà Vinh','Tuyên Quang','Vĩnh Long','Vĩnh Phúc','Yên Bái'];
+var TOWNS_ = ['Đà Lạt','Bảo Lộc','La Gi','Phan Thiết','Mũi Né','Vũng Tàu','Đông Hòa','Dĩ An','Thủ Đức','Nha Trang','Quy Nhơn','Hội An','Phú Quốc','Sa Pa'];
+
+function plain_(s) {
+  return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[đĐ]/g, 'd')
+    .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
+/** Bỏ chữ "Phường", "TP.", "Thị xã"... nhưng giữ "Phường 2", "Quận 1" */
+function shortName_(s) {
+  var t = String(s).replace(/\s+(City|Province|Ward)$/i, '')
+    .replace(/^(thành phố\s+|tp\.\s*|tp\s+|thị xã\s+|tx\.\s*|thị trấn\s+|tt\.\s*|phường\s+|p\.\s*|xã\s+|quận\s+|huyện\s+|tỉnh\s+)/i, '').trim();
+  return !t || /^\d+$/.test(t) ? String(s) : t;
+}
+function provinceOf_(s) {
+  var k = plain_(shortName_(s)).replace(/ /g, '');
+  if (k === 'hcm' || k === 'tphcm') return 'Hồ Chí Minh';
+  return PROVINCES_.filter(function (p) { return plain_(p).replace(/ /g, '') === k; })[0] || '';
+}
+function townOf_(s) {
+  var tail = String(s).split(/\s+-\s+/).pop();
+  var k = plain_(shortName_(tail)).replace(/ /g, '').replace(/^\d(?=baoloc$)/, '');
+  return TOWNS_.filter(function (t) { return plain_(t).replace(/ /g, '') === k; })[0] || '';
+}
+/**
+ * Địa danh = phần đứng NGAY TRƯỚC tỉnh/thành, đã bỏ mã bưu điện và "Việt Nam".
+ * "42 Tôn Đức Thắng, Phan Thiết, Lâm Đồng 800000" -> "Phan Thiết"
+ */
+function destinationFromAddress_(address) {
+  var parts = String(address || '').normalize('NFC').split(',').map(function (x) {
+    return x.trim().replace(/(^|\s+)\d{5,6}$/, '').replace(/^[A-Z0-9]{4,8}\+[A-Z0-9]{2,3}\s*/, '').trim();
+  }).filter(function (x) { return x && !/^(vietnam|viet nam)$/.test(plain_(x)); });
+  if (!parts.length) return '';
+  var last = parts[parts.length - 1], province = provinceOf_(last);
+  if (!province) return parts.length > 1 || townOf_(last) ? townOf_(last) || shortName_(last) : '';
+  if (parts.length < 2) return province;
+  var before = parts[parts.length - 2];
+  if (townOf_(before)) return townOf_(before);
+  // Phần trước là số nhà / tên đường thì chỉ còn lại tên tỉnh
+  if (/^(\d|số\s|đường\s|đ\.|hẻm\s|ngõ\s|ngách\s|kiệt\s|lô\s|quốc lộ|tỉnh lộ|(ql|tl|đt|km)\s?\d)/i.test(before)) return province;
+  return shortName_(before);
+}
+const cityOf=destinationFromAddress_;
+/* Địa danh tự điền theo địa chỉ, trừ khi bạn đã tự sửa */
+let autoDest='';
+function fillDest(address,fallback){const c=cityOf(address)||fallback||'',el=$('destination');if(c&&(!el.value.trim()||el.value===autoDest))el.value=autoDest=c}
 async function googleSearch(){
   const q=$('placeSearch').value.trim();if(!q)return toast('Nhập tên quán hoặc địa chỉ');
   $('placeResults').textContent='Đang tìm trên Google Maps...';
@@ -613,7 +703,7 @@ const ACTIONS={
   theme:()=>{store.set('snqn_theme',document.documentElement.dataset.theme==='dark'?'light':'dark');paint()},
   accent:b=>{store.set('snqn_accent',b.dataset.val);paint();openAccount()},
   avaEmoji:async b=>{await mutate('setAvatar',b.dataset.val);openAccount()},
-  logout:()=>{D=emptyData();space='';store.del('snqn_space');resetFilters();setAuthMode('login');showAuth()},
+  logout:()=>{try{navigator.credentials.preventSilentAccess()}catch(e){}D=emptyData();space='';store.del('snqn_space');resetFilters();setAuthMode('login');showAuth()},
   goUp:()=>window.scrollTo({top:0,behavior:'smooth'}),
   goDown:()=>window.scrollTo({top:document.documentElement.scrollHeight,behavior:'smooth'}),
   notebooks:async()=>{await load();openBooks()},
@@ -637,13 +727,18 @@ const ACTIONS={
   retry:async()=>{closeSheet();await start()},
   closePlace:()=>$('placeModal').classList.add('hide'),
   dest:b=>{U.dest=b.dataset.val;renderHome()},
+  destEdit:()=>openDests(),
+  renameDest:async b=>{const from=b.dataset.val,to=b.previousElementSibling.value.trim();if(!to)return toast('Nhập tên mới nhé');if(to===from)return toast('Tên chưa thay đổi');
+    if(D.places.some(p=>p.destination===to)&&!await ask('Gộp vào “'+to+'”?','Quán của “'+from+'” sẽ chuyển sang địa danh này.'))return;
+    await mutate('renameDestination',from,to);if(U.dest===from){U.dest=to;renderHome()}openDests();toast('Đã đổi địa danh ✓')},
+  fixDests:async()=>{await mutate('fixDestinations');openDests();toast('Đã dọn địa danh 🧹')},
   cat:b=>{U.cat=b.dataset.val;renderHome()},
   bookDest:b=>{U.bookDest=b.dataset.val;renderBook()},
   add:()=>openPlace(),
   menu:b=>openMenu(b.dataset.id),
   edit:b=>openPlace(b.dataset.id),
   gsearch:()=>googleSearch(),
-  pick:b=>{const p=results[+b.dataset.val];if(!p)return;['name','address','destination','mapsUrl','openingHours'].forEach(k=>$(k).value=p[k]||'');$('googleRating').value=p.rating||'';$('placeResults').textContent='Đã chọn địa điểm ✓'},
+  pick:b=>{const p=results[+b.dataset.val];if(!p)return;['name','address','mapsUrl','openingHours'].forEach(k=>$(k).value=p[k]||'');$('destination').value=autoDest=cityOf(p.address)||p.destination||'';$('googleRating').value=p.rating||'';$('placeResults').textContent='Đã chọn địa điểm ✓'},
   savePlace:()=>savePlace(),
   delPlace:async b=>{const p=byId(b.dataset.id);if(!p)return;const pend=isPending(p);
     const q=D.isAdmin?['Xóa “'+p.name+'”?','Quán bị xóa với MỌI NGƯỜI, kể cả trong lịch trình của họ. Bill đã ghi vẫn giữ.']:pend?['Rút đề xuất “'+p.name+'”?','']:['Xin xóa “'+p.name+'”?','Quán chỉ bị xóa khi người quản lý đồng ý.'];
@@ -692,19 +787,20 @@ document.addEventListener('input',e=>{
 });
 $('authForm').addEventListener('submit',e=>{e.preventDefault();if(busyCount<=0)submitAuth()});
 $('category').addEventListener('change',()=>fillSub(''));
-$('address').addEventListener('change',e=>{const c=cityOf(e.target.value);if(c&&!$('destination').value.trim())$('destination').value=c});
+$('address').addEventListener('change',e=>fillDest(e.target.value));
 document.addEventListener('change',async e=>{if(e.target.id==='avaFile'&&e.target.files[0]){try{await mutate('setAvatar',await avatarFromFile(e.target.files[0]));openAccount();toast('Đã đổi ảnh 🥰')}catch(err){fail(err)}}});
 document.addEventListener('change',e=>{if(e.target.id==='bPlace'&&bill){bill.placeId=e.target.value;const p=byId(bill.placeId);if(p){bill.name=p.name;bill.dest=p.destination}else bill.name='';keepBill()}});
 $('file').addEventListener('change',e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=ev=>{const im=new Image();im.onload=()=>{const c=document.createElement('canvas'),s=Math.min(1,700/Math.max(im.width,im.height));c.width=im.width*s;c.height=im.height*s;c.getContext('2d').drawImage(im,0,0,c.width,c.height);imageData=c.toDataURL('image/jpeg',.7);showPreview()};im.src=ev.target.result};r.readAsDataURL(f)});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&token&&busyCount<=0&&Date.now()-loadedAt>60000)refresh()});
 
+window.addEventListener('online',()=>{if(token&&busyCount<=0)refresh()});
 window.addEventListener('scroll',updateScroll,{passive:true});window.addEventListener('resize',updateScroll);
 document.addEventListener('toggle',updateScroll,true);
 $('category').innerHTML=CATS.map(c=>`<option>${c}</option>`).join('');
 $('logo').src=document.querySelector('#auth .mascot').src;
 paint();
 async function start(){
-  token=store.get('snqn_token');userId=store.get('snqn_uid');space=store.get('snqn_space');
+  token=readToken();userId=store.get('snqn_uid');space=store.get('snqn_space');
   if(!token)return showAuth();
   let cached=null;try{cached=JSON.parse(store.get('snqn_cache'))}catch(e){}
   if(cached&&cached.me===userId&&cached.space===space&&Array.isArray(cached.groups)){D=cached;showApp();render();return refresh()}
