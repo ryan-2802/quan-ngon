@@ -50,6 +50,11 @@ input[type=date],input[type=time]{-webkit-appearance:none;appearance:none;min-he
 .err{color:var(--pri);font-size:13.5px;margin-top:10px;min-height:1em}
 .remember{display:flex;align-items:center;gap:9px;margin:12px 2px 0;font-size:13.5px;cursor:pointer}.remember input{padding:0;width:20px;height:20px;flex:none;accent-color:var(--pri)}
 .destrow{display:flex;gap:8px;margin-top:8px}
+.stats button{cursor:pointer;border:2.5px solid transparent;font-weight:600}.stats button.on{border-color:currentColor}.stats small{display:block;font-size:10.5px}
+.reacts{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:10px;border-top:2px dashed var(--line);padding-top:10px}
+.reacts button{display:flex;align-items:center;justify-content:center;gap:4px;min-height:40px;border-radius:14px;border:2px solid var(--line);font-size:18px}.reacts button b{font-size:12.5px}.reacts button.on{border-color:var(--pri);background:var(--priSoft);color:var(--pri)}
+.pick{display:flex;gap:10px;align-items:flex-start;cursor:pointer}.pick input{width:22px;height:22px;padding:0;flex:none;margin-top:2px;accent-color:var(--pri)}
+.bulk{position:sticky;bottom:calc(-18px - env(safe-area-inset-bottom));background:var(--bg);padding:10px 0 calc(18px + env(safe-area-inset-bottom));display:flex;gap:10px}.bulk .btn{flex:1;min-height:48px}
 /* khung chính */
 header{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 14px 8px}
 .head{display:flex;align-items:center;gap:10px}
@@ -230,7 +235,7 @@ const ACCENTS=[['cam','Cam đào','#e8665a'],['dau','Dâu','#cf3f7a'],['matcha',
 const EMOJIS=['🐱','🐶','🐰','🐻','🐼','🦊','🐯','🐨','🐸','🐵','🐤','🐙','🍜','🍓','🥑','🍩','🧋','🌸'];
 const FIELDS=['name','address','destination','mapsUrl','openingHours','googleRating','personalRating','visited','note'];
 const emptyData=()=>({me:'',space:'',isAdmin:false,isLead:true,groups:[],group:null,places:[],itinerary:[],expenses:[],hidden:[],avatars:{}});
-let D=emptyData(),space='',changeSeq=0,U={tab:'home',dest:'',cat:'',q:'',bookDest:''},token='',userId='',authMode='login';
+let D=emptyData(),space='',changeSeq=0,U={tab:'home',view:'',dest:'',cat:'',q:'',bookDest:''},token='',userId='',authMode='login';
 let editId='',imageData='',results=[],bill=null,busyCount=0,loadedAt=0,toastTimer;
 
 const $=id=>document.getElementById(id);
@@ -334,7 +339,7 @@ async function load(){
   catch(e){if(!cleanErr(e).includes('NOACCESS:'))throw e;space='';apply(await api('getData'));toast('Bạn không còn trong nhóm đó, đã về sổ riêng.')}
 }
 function fail(e){const m=cleanErr(e);if(m.includes('AUTH:'))showAuth(m.split('AUTH:')[1].trim());else if(m.includes('NOACCESS:')){closeSheet();$('placeModal').classList.add('hide');switchBook('').then(()=>toast(m.split('NOACCESS:')[1].trim())).catch(x=>toast('⚠️ '+cleanErr(x)))}else toast('⚠️ '+m)}
-function resetFilters(){U.dest=U.cat=U.q=U.bookDest='';$('search').value=''}
+function resetFilters(){U.view=U.dest=U.cat=U.q=U.bookDest='';$('search').value=''}
 async function switchBook(id){const prev=space;changeSeq++;space=id;try{await load()}catch(e){space=prev;throw e}resetFilters();closeSheet();setTab(U.tab)}
 
 /* ---------- chung ---------- */
@@ -365,42 +370,57 @@ const entries=pid=>D.itinerary.filter(x=>x.placeId===pid);
 const when=x=>shortDate(x.visitDate)+' '+(x.visitTime||'');
 
 /* ---------- HOME: luôn hiện đủ quán, kể cả quán đã lên lịch ---------- */
+const RE=[['like','👍','Thích'],['love','❤️','Yêu thích'],['dislike','👎','Không thích'],['yuck','😞','Dở (ẩn quán với bạn)']];
+const rc=p=>p.reacts||{like:0,love:0,dislike:0,yuck:0,fansWent:0};
+const fans=p=>rc(p).like+rc(p).love;
+const isTop=p=>fans(p)>=2&&fans(p)>rc(p).dislike+rc(p).yuck;
+/* Nhiều người thích lên đầu, bằng nhau thì xét số người đã đi mà thích, rồi số tim */
+const rank=(a,b)=>(isTop(b)-isTop(a))||(fans(b)-fans(a))||(rc(b).fansWent-rc(a).fansWent)||(rc(b).love-rc(a).love);
 function statusTags(p){
-  const es=entries(p.id),next=es.filter(x=>!x.done&&x.visitDate).sort((a,b)=>when2(a).localeCompare(when2(b)))[0];
-  let h=(isPending(p)?'<span class="tag sun">⏳ Chờ duyệt</span>':'')+waitingTag(p)+(p.visited?'<span class="tag mint">✅ Đã đi</span>':'');
+  const es=entries(p.id),next=es.filter(x=>!x.done&&x.visitDate).sort((a,b)=>when2(a).localeCompare(when2(b)))[0],r=rc(p);
+  let h=(isTop(p)?'<span class="tag sun">🏆 Top quán</span>':'')+(r.love?`<span class="tag">❤️ ${r.love}</span>`:'')+(r.like?`<span class="tag">👍 ${r.like}</span>`:'');
+  h+=(isPending(p)?'<span class="tag sun">⏳ Chờ duyệt</span>':'')+waitingTag(p)+(p.visited?'<span class="tag mint">✅ Đã đi</span>':'');
   if(p.createdBy&&p.createdBy!==D.me)h+=`<span class="tag">👤 ${esc(p.createdBy)}</span>`;
-  if(next)h+=`<span class="tag sun">🗓️ ${esc(when(next))}</span>`;else if(es.some(x=>!x.done))h+='<span class="tag sun">🛵 Sẽ đi</span>';
+  if(next)h+=`<span class="tag sun">🗓️ ${esc(when(next))}</span>`;else if(p.myWish)h+='<span class="tag sun">🛵 Sẽ đi</span>';
   return h;
+}
+function reactBar(p){
+  if(isPending(p))return '';
+  return `<div class="reacts">${RE.map(([k,icon,label])=>`<button class="${p.myReact===k?'on':''}" data-act="react" data-id="${esc(p.id)}" data-val="${k}" aria-label="${label}" title="${label}" aria-pressed="${p.myReact===k}">${icon}${rc(p)[k]?`<b>${rc(p)[k]}</b>`:''}</button>`).join('')}</div>`;
 }
 const when2=x=>(x.visitDate||'9999')+' '+(x.visitTime||'');
 function renderHome(){
   const mine=shown(),dests=uniq(mine.map(p=>p.destination));if(U.dest&&!dests.includes(U.dest))U.dest='';
-  const planned=uniq(D.itinerary.filter(x=>!x.done&&byId(x.placeId)&&!isHidden(x.placeId)).map(x=>x.placeId)).length;
+  const open=D.places.filter(p=>!isPending(p)).length,waitMine=D.places.filter(p=>isPending(p)&&p.createdBy===D.me).length;
   const req=requests().length,other=D.groups.filter(g=>g.id!==D.space).reduce((a,g)=>a+g.waiting,0);$('homeDot').textContent=req;$('homeDot').classList.toggle('hide',!req);
   $('notice').innerHTML=(req?`<button class="suggest notice" data-act="reviews"><span>🔔 <b>${req} yêu cầu</b> đang chờ bạn duyệt</span><span class="btn">Xem ›</span></button>`:'')+(other?`<button class="suggest notice" data-act="notebooks"><span>👥 Nhóm khác của bạn có <b>${other} yêu cầu</b></span><span class="btn">Mở ›</span></button>`:'');
   const nHidden=D.places.length-mine.length;
   $('hiddenBox').innerHTML=nHidden?`<p style="text-align:center;margin-top:14px"><button class="btn" data-act="hiddenList">🙈 Quán đã ẩn (${nHidden})</button></p>`:'';
-  $('stats').innerHTML=`<div class="stat s1"><b>${mine.length}</b>quán đã lưu</div><div class="stat s2"><b>${planned}</b>sẽ đi 🛵</div><div class="stat s3"><b>${mine.filter(p=>p.visited).length}</b>đã đi ✅</div>`;
+  const stat=(cls,view,n,label)=>`<button class="stat ${cls} ${U.view===view?'on':''}" data-act="view" data-val="${view}" aria-pressed="${U.view===view}"><b>${n}</b>${label}</button>`;
+  $('stats').innerHTML=stat('s1','',open,'quán đã lưu'+(waitMine?`<small>+${waitMine} của bạn chờ duyệt</small>`:''))+stat('s2','wish',mine.filter(p=>p.myWish).length,'sẽ đi 🛵')+stat('s3','went',mine.filter(p=>p.visited).length,'đã đi ✅');
   $('dests').innerHTML=chip('dest','','🌏 Tất cả',!U.dest)+dests.map(d=>chip('dest',d,'📍 '+d,U.dest===d)).join('')+(D.isAdmin&&D.places.some(p=>p.destination)?chip('destEdit','','✏️ Sửa địa danh'):'');
   $('cats').innerHTML=chip('cat','','🧭 Mọi loại',!U.cat)+CATS.map(c=>chip('cat',c,ICON[c]+' '+c,U.cat===c)).join('');
   renderList();
 }
 function renderList(){
   const q=U.q.toLowerCase();
-  const list=shown().filter(p=>(!U.dest||p.destination===U.dest)&&(!U.cat||p.category===U.cat)&&(!q||[p.name,p.address,p.note,p.suggestion,p.destination,p.subcategory].join(' ').toLowerCase().includes(q)));
+  const list=shown().filter(p=>(U.view!=='wish'||p.myWish)&&(U.view!=='went'||p.visited)&&(!U.dest||p.destination===U.dest)&&(!U.cat||p.category===U.cat)&&(!q||[p.name,p.address,p.note,p.suggestion,p.destination,p.subcategory].join(' ').toLowerCase().includes(q))).sort(rank);
+  const empty={wish:'Bạn chưa chọn quán nào để đi thử.<br>Bấm ⋯ ở quán rồi chọn “Quán sẽ đi”.',went:'Bạn chưa đi quán nào.<br>Tick ở Lịch trình, hoặc sửa quán và chọn “Đã đi”.'}[U.view]||'Chưa có quán nào ở đây.<br>Bấm “Thêm quán” nhé!';
   $('list').innerHTML=list.map(p=>`<article class="card">
     <div class="top">${thumb(p)}<div class="grow"><div class="name">${esc(p.name)}</div><span class="tag">${esc([p.category,p.subcategory].filter(Boolean).join(' · '))}</span>${statusTags(p)}</div><button class="round" data-act="menu" data-id="${esc(p.id)}" aria-label="Tùy chọn">⋯</button></div>
     ${p.address?`<div class="row">📍 ${esc(p.address)}</div>`:''}${p.openingHours?`<div class="row">🕒 ${esc(hoursToday(p.openingHours))}</div>`:''}
     ${p.suggestion?`<div class="note">😋 ${esc(p.suggestion)}</div>`:''}${p.note?`<div class="note">📝 ${esc(p.note)}</div>`:''}
     <div class="foot"><span class="mini">${Number(p.personalRating)?'⭐ '+esc(p.personalRating)+'/5':'⭐ Chưa chấm'}${p.googleRating?' · Google '+esc(p.googleRating):''}</span><a class="btn mint" target="_blank" rel="noopener" href="${esc(mapLink(p))}">🗺️ Bản đồ</a></div>
+    ${reactBar(p)}
     ${D.isAdmin&&isPending(p)?`<div class="review"><button class="btn" data-act="review" data-kind="new" data-id="${esc(p.id)}" data-ok="">✕ Từ chối</button><button class="btn pri" data-act="review" data-kind="new" data-id="${esc(p.id)}" data-ok="1">✓ Duyệt</button></div>`:''}
-  </article>`).join('')||'<div class="empty"><i>🍰</i>Chưa có quán nào ở đây.<br>Bấm “Thêm quán” nhé!</div>';
+  </article>`).join('')||`<div class="empty"><i>🍰</i>${empty}</div>`;
 }
+const hasWish=id=>entries(id).some(x=>!x.visitDate&&!x.done&&(!x.createdBy||x.createdBy===D.me));
 function openMenu(id){
-  const p=byId(id);if(!p)return;const wish=entries(id).some(x=>!x.visitDate&&!x.done),pend=isPending(p);
+  const p=byId(id);if(!p)return;const wish=hasWish(id),pend=isPending(p);
   const act=(cls,name,icon,label)=>`<button class="${cls}" data-act="${name}" data-id="${esc(id)}"><i>${icon}</i>${label}</button>`;
   const list=[act('k-edit','edit','✏️','Sửa thông tin')];
-  if(!pend)list.push(act('k-wish'+(wish?' on':''),'wish','🛵',wish?'Bỏ sẽ đi':'Quán sẽ đi'),act('k-plan','schedule','🗓️<span class="plus">+</span>','Thêm lịch trình'));
+  list.push(act('k-wish'+(wish?' on':''),'wish','🛵',wish?'Bỏ sẽ đi':'Quán sẽ đi'),act('k-plan','schedule','🗓️<span class="plus">+</span>','Thêm lịch trình'));
   if(D.isAdmin)list.push(act('k-del','delPlace','🗑️','Xóa'));
   else if(pend)list.push(act('k-del','delPlace','↩️','Rút đề xuất'));
   else if(!p.deleteReqBy)list.push(act('k-del','delPlace','🗑️','Xin xóa'));
@@ -410,12 +430,16 @@ function openMenu(id){
 /* ---------- duyệt + quán ẩn + nhóm ---------- */
 function openReviews(){
   const list=requests();
-  openSheet('🔔 Chờ duyệt',list.map(r=>`<div class="card"><div class="name">${esc(r.title)}</div><div class="mini">${esc(r.sub)}</div>${r.more?`<div class="row">${esc(r.more)}</div>`:''}
-    <div class="review"><button class="btn" data-act="review" data-kind="${r.kind}" data-id="${esc(r.id)}" data-ok="">${r.kind==='new'?'✕ Từ chối':'↩️ Giữ lại'}</button><button class="btn pri" data-act="review" data-kind="${r.kind}" data-id="${esc(r.id)}" data-ok="1">${r.kind==='new'?'✓ Duyệt':'🗑️ Đồng ý xóa'}</button></div></div>`).join('')||'<div class="empty"><i>🎉</i>Không còn yêu cầu nào.</div>');
+  if(!list.length)return openSheet('🔔 Chờ duyệt','<div class="empty"><i>🎉</i>Không còn yêu cầu nào.</div>');
+  openSheet('🔔 Chờ duyệt',`<label class="card pick"><input type="checkbox" id="selAll"><b>Chọn tất cả (${list.length})</b></label>`
+    +list.map(r=>`<div class="card"><label class="pick"><input type="checkbox" class="rsel" data-kind="${r.kind}" data-id="${esc(r.id)}"><span class="grow"><span class="name">${esc(r.title)}</span><br><span class="mini">${esc(r.sub)}</span>${r.more?`<span class="row" style="display:block">${esc(r.more)}</span>`:''}</span></label>
+    <div class="review"><button class="btn" data-act="review" data-kind="${r.kind}" data-id="${esc(r.id)}" data-ok="">${r.kind==='new'?'✕ Từ chối':'↩️ Giữ lại'}</button><button class="btn pri" data-act="review" data-kind="${r.kind}" data-id="${esc(r.id)}" data-ok="1">${r.kind==='new'?'✓ Duyệt':'🗑️ Đồng ý xóa'}</button></div></div>`).join('')
+    +'<div class="bulk"><button class="btn" data-act="reviewAll" data-ok="">✕ Từ chối</button><button class="btn pri" data-act="reviewAll" data-ok="1" id="bulkOk">✓ Duyệt đã chọn (0)</button></div>');
 }
+const picked=()=>[...document.querySelectorAll('.rsel:checked')].map(x=>({kind:x.dataset.kind,id:x.dataset.id}));
 function openHidden(){
   const list=D.places.filter(p=>isHidden(p.id));
-  openSheet('🙈 Quán đã ẩn',`<p class="mini">Chỉ ẩn với riêng bạn, người khác vẫn thấy.</p>`+(list.map(p=>`<div class="card foot"><div class="grow"><div class="name">${esc(p.name)}</div><div class="mini">${esc(p.destination||'')}</div></div><button class="btn mint" data-act="unhide" data-id="${esc(p.id)}">👀 Hiện lại</button></div>`).join('')||'<div class="empty"><i>👀</i>Không có quán nào bị ẩn.</div>'));
+  openSheet('🙈 Quán đã ẩn',`<p class="mini">Chỉ ẩn với riêng bạn, người khác vẫn thấy. Quán bạn chấm 😞 cũng nằm ở đây.</p>`+(list.map(p=>`<div class="card foot"><div class="grow"><div class="name">${p.myReact==='yuck'?'😞 ':''}${esc(p.name)}</div><div class="mini">${esc(p.destination||'')}</div></div><button class="btn mint" data-act="unhide" data-id="${esc(p.id)}">👀 Hiện lại</button></div>`).join('')||'<div class="empty"><i>👀</i>Không có quán nào bị ẩn.</div>'));
 }
 const isDirtyDest=d=>/\d{5,6}|vi[eệ]t ?nam/i.test(String(d||'').normalize('NFC'));
 function openDests(){
@@ -639,7 +663,7 @@ async function savePlace(){
   else if(isDirtyDest(p.destination))p.destination=cityOf(p.address)||cityOf(p.destination);
   if(/^data:image/.test(imageData)){imageData=await api('uploadImage',imageData);showPreview()}
   p.imageUrl=imageData;
-  await mutate('savePlace',p);$('placeModal').classList.add('hide');toast(!p.id&&!D.isAdmin?'Đã gửi, chờ duyệt ⏳':'Đã lưu quán 💕');
+  await mutate('savePlace',p);$('placeModal').classList.add('hide');toast(!p.id&&!D.isAdmin?'Đã lưu vào trang của bạn. Duyệt xong mọi người sẽ thấy ⏳':'Đã lưu quán 💕');
 }
 var PROVINCES_ = ['Hà Nội','Hồ Chí Minh','Hải Phòng','Đà Nẵng','Cần Thơ','Huế','Thừa Thiên Huế','An Giang','Bà Rịa - Vũng Tàu','Bạc Liêu','Bắc Giang','Bắc Kạn','Bắc Ninh','Bến Tre','Bình Dương','Bình Định','Bình Phước','Bình Thuận','Cà Mau','Cao Bằng','Đắk Lắk','Đắk Nông','Điện Biên','Đồng Nai','Đồng Tháp','Gia Lai','Hà Giang','Hà Nam','Hà Tĩnh','Hải Dương','Hậu Giang','Hòa Bình','Hưng Yên','Khánh Hòa','Kiên Giang','Kon Tum','Lai Châu','Lâm Đồng','Lạng Sơn','Lào Cai','Long An','Nam Định','Nghệ An','Ninh Bình','Ninh Thuận','Phú Thọ','Phú Yên','Quảng Bình','Quảng Nam','Quảng Ngãi','Quảng Ninh','Quảng Trị','Sóc Trăng','Sơn La','Tây Ninh','Thái Bình','Thái Nguyên','Thanh Hóa','Tiền Giang','Trà Vinh','Tuyên Quang','Vĩnh Long','Vĩnh Phúc','Yên Bái'];
 var TOWNS_ = ['Đà Lạt','Bảo Lộc','La Gi','Phan Thiết','Mũi Né','Vũng Tàu','Đông Hòa','Dĩ An','Thủ Đức','Nha Trang','Quy Nhơn','Hội An','Phú Quốc','Sa Pa'];
@@ -726,6 +750,15 @@ const ACTIONS={
   close:()=>closeSheet(),
   retry:async()=>{closeSheet();await start()},
   closePlace:()=>$('placeModal').classList.add('hide'),
+  view:b=>{U.view=U.view===b.dataset.val?'':b.dataset.val;renderHome()},
+  react:async b=>{const p=byId(b.dataset.id);if(!p)return;const next=p.myReact===b.dataset.val?'':b.dataset.val;
+    if(next==='yuck'&&!await ask('Chấm “Dở” cho quán này?','Quán sẽ ẩn khỏi trang của riêng bạn. Xem lại ở “Quán đã ẩn”.'))return;
+    await mutate('setReact',p.id,next);if(next==='yuck')toast('Đã ẩn quán với riêng bạn 😞')},
+  reviewAll:async b=>{const list=picked(),ok=!!b.dataset.ok;if(!list.length)return toast('Chọn ít nhất 1 mục nhé');
+    const fresh=list.filter(x=>x.kind==='new').length,del=list.length-fresh;
+    const text=ok?[fresh&&'công khai '+fresh+' quán mới',del&&'XÓA '+del+' mục được xin xóa']:[fresh&&'từ chối (xóa) '+fresh+' quán mới',del&&'giữ lại '+del+' mục xin xóa'];
+    if(!await ask((ok?'Duyệt ':'Từ chối ')+list.length+' mục?','Sẽ '+text.filter(Boolean).join(', ')+'.'))return;
+    await mutate('reviewMany',list,ok);openReviews();toast('Đã xử lý '+list.length+' mục ✓')},
   dest:b=>{U.dest=b.dataset.val;renderHome()},
   destEdit:()=>openDests(),
   renameDest:async b=>{const from=b.dataset.val,to=b.previousElementSibling.value.trim();if(!to)return toast('Nhập tên mới nhé');if(to===from)return toast('Tên chưa thay đổi');
@@ -743,7 +776,7 @@ const ACTIONS={
   delPlace:async b=>{const p=byId(b.dataset.id);if(!p)return;const pend=isPending(p);
     const q=D.isAdmin?['Xóa “'+p.name+'”?','Quán bị xóa với MỌI NGƯỜI, kể cả trong lịch trình của họ. Bill đã ghi vẫn giữ.']:pend?['Rút đề xuất “'+p.name+'”?','']:['Xin xóa “'+p.name+'”?','Quán chỉ bị xóa khi người quản lý đồng ý.'];
     if(!await ask(...q))return;await mutate('deletePlace',p.id);closeSheet();toast(D.isAdmin?'Đã xóa quán':pend?'Đã rút đề xuất':'Đã gửi yêu cầu xóa ⏳')},
-  wish:async b=>{const had=entries(b.dataset.id).some(x=>!x.visitDate&&!x.done);await mutate('toggleWish',b.dataset.id);closeSheet();toast(!had?'🛵 Đã thêm vào quán sẽ đi':D.isLead?'Đã bỏ khỏi quán sẽ đi':'Đã gửi yêu cầu bỏ, chờ duyệt ⏳')},
+  wish:async b=>{const had=hasWish(b.dataset.id);await mutate('toggleWish',b.dataset.id);closeSheet();toast(!had?'🛵 Đã thêm vào quán sẽ đi':'Đã bỏ khỏi quán sẽ đi')},
   schedule:b=>openSchedule(b.dataset.id,b.dataset.entry),
   saveSchedule:async b=>{const d=$('sDate').value,t=$('sTime').value;if(!d||!t)return toast('Chọn đủ ngày và giờ đi nhé');await mutate('saveSchedule',{id:b.dataset.entry,placeId:b.dataset.id,visitDate:d,visitTime:t});closeSheet();toast('Đã lưu lịch '+shortDate(d)+' '+t)},
   delEntry:async b=>{const x=D.itinerary.find(i=>i.id===b.dataset.id);if(!x)return;if(!D.isLead&&x.deleteReqBy)return toast('Đang chờ trưởng nhóm duyệt');if(!await ask(D.isLead?'Bỏ khỏi lịch trình?':'Xin bỏ khỏi lịch trình?',D.isLead?'Quán vẫn còn ở Home.':'Cần trưởng nhóm đồng ý.'))return;await mutate('removeSchedule',x.id);if(!D.isLead)toast('Đã gửi yêu cầu ⏳')},
@@ -791,6 +824,9 @@ $('address').addEventListener('change',e=>fillDest(e.target.value));
 document.addEventListener('change',async e=>{if(e.target.id==='avaFile'&&e.target.files[0]){try{await mutate('setAvatar',await avatarFromFile(e.target.files[0]));openAccount();toast('Đã đổi ảnh 🥰')}catch(err){fail(err)}}});
 document.addEventListener('change',e=>{if(e.target.id==='bPlace'&&bill){bill.placeId=e.target.value;const p=byId(bill.placeId);if(p){bill.name=p.name;bill.dest=p.destination}else bill.name='';keepBill()}});
 $('file').addEventListener('change',e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=ev=>{const im=new Image();im.onload=()=>{const c=document.createElement('canvas'),s=Math.min(1,700/Math.max(im.width,im.height));c.width=im.width*s;c.height=im.height*s;c.getContext('2d').drawImage(im,0,0,c.width,c.height);imageData=c.toDataURL('image/jpeg',.7);showPreview()};im.src=ev.target.result};r.readAsDataURL(f)});
+document.addEventListener('change',e=>{const t=e.target;if(t.id!=='selAll'&&!t.classList.contains('rsel'))return;
+  const all=[...document.querySelectorAll('.rsel')];if(t.id==='selAll')all.forEach(x=>x.checked=t.checked);
+  const n=picked().length;$('selAll').checked=n===all.length;$('bulkOk').textContent='✓ Duyệt đã chọn ('+n+')'});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&token&&busyCount<=0&&Date.now()-loadedAt>60000)refresh()});
 
 window.addEventListener('online',()=>{if(token&&busyCount<=0)refresh()});
